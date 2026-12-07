@@ -1119,7 +1119,7 @@ index a9644d4..93bc52a 100644
                      if (!string.IsNullOrEmpty(values[0])) AddRow(new Row(this));
  
 diff --git a/ClashRoyale/Logic/Battle/LogicBattle.cs b/ClashRoyale/Logic/Battle/LogicBattle.cs
-index 202f51e..1903198 100644
+index 202f51e..d1ddff1 100644
 --- a/ClashRoyale/Logic/Battle/LogicBattle.cs
 +++ b/ClashRoyale/Logic/Battle/LogicBattle.cs
 @@ -110,8 +110,15 @@ namespace ClashRoyale.Logic.Battle
@@ -1202,7 +1202,7 @@ index 202f51e..1903198 100644
              //File.WriteAllText("replay.json", JsonConvert.SerializeObject(Replay));
          }
  
-@@ -1132,12 +1141,26 @@ namespace ClashRoyale.Logic.Battle
+@@ -1132,14 +1141,28 @@ namespace ClashRoyale.Logic.Battle
          {
              #region Tick
  
@@ -1228,8 +1228,11 @@ index 202f51e..1903198 100644
 -                        if (player.Device.SecondsSinceLastCommand > 2)
 +                        if (player.Device.SecondsSinceLastCommand > 4)
                          {
-                             if (BattleSeconds <= 10) continue;
+-                            if (BattleSeconds <= 10) continue;
++                            if (BattleSeconds <= (ClashRoyale.Core.AcousticBridge.Enabled ? 25 : 10)) continue;
  
+                             var rnd = new Random();
+                             var trophies = IsFriendly || Is2V2 ? 0 : rnd.Next(MinTrophies, MaxTrophy);
 @@ -1212,7 +1235,7 @@ namespace ClashRoyale.Logic.Battle
                          {
                              await new SectorHearbeatMessage(player.Device)
@@ -1239,14 +1242,15 @@ index 202f51e..1903198 100644
                                  Commands = GetOwnQueue(player.Home.Id)
                              }.SendAsync();
                          }
-@@ -1221,14 +1244,19 @@ namespace ClashRoyale.Logic.Battle
+@@ -1221,14 +1244,20 @@ namespace ClashRoyale.Logic.Battle
                      {
                          Remove(player);
                      }
 +                }
  
 -                if (FindIndex(p => p?.Device.SecondsSinceLastCommand < 10) <= -1)
-+                if (FindIndex(p => p?.Device != null && p.Device.SecondsSinceLastCommand < 10) <= -1)
++                if (!(ClashRoyale.Core.AcousticBridge.Enabled && BattleSeconds <= 25) &&
++                    FindIndex(p => p?.Device != null && p.Device.SecondsSinceLastCommand < 10) <= -1)
                      Stop();
              }
              catch (Exception)
@@ -1260,7 +1264,7 @@ index 202f51e..1903198 100644
  
              #endregion
          }
-@@ -1346,6 +1374,17 @@ namespace ClashRoyale.Logic.Battle
+@@ -1346,6 +1375,17 @@ namespace ClashRoyale.Logic.Battle
  
          #region CommandStorage 
  
@@ -1278,7 +1282,7 @@ index 202f51e..1903198 100644
          public Queue<byte[]> GetEnemyQueue(long userId)
          {
              return Commands.FirstOrDefault(cmd => cmd.Key != userId).Value;
-@@ -1387,10 +1426,13 @@ namespace ClashRoyale.Logic.Battle
+@@ -1387,10 +1427,13 @@ namespace ClashRoyale.Logic.Battle
  
          #region Objects 
  

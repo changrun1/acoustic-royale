@@ -83,6 +83,8 @@ namespace ClashRoyale.Core
         private static readonly Queue<int> _lag = new Queue<int>();        // server clock minus client clock
         private static readonly Queue<int> _delays = new Queue<int>();     // apparent delay of frames from the peer
         private static readonly Queue<int> _snr = new Queue<int>();        // of the peer's heartbeats
+        private static int _lastTick;                                      // previous client tick, to measure its real speed
+        private static long _lastTickMs;
         private static long _lastSyncRxMs;
         private static int _levelDb;                                       // of our heartbeats, relative to the volume setting; the rest follows when > 0
         private static long _levelMs;                                     // when that last changed
@@ -290,7 +292,7 @@ namespace ClashRoyale.Core
             _remote = null;
             _pending.Clear(); _seen.Clear(); _ackSentMs.Clear(); Array.Clear(_arrived, 0, 32); _lag.Clear(); _delays.Clear(); _snr.Clear();
             _peerDelay = null; _budgetDelay = 400; _peerSnr = -1; _penalty = 0; _steers = 0; _epoch = 0;
-            _cardSeq = 0; _emoteSeq = 0; _lastAccepted = 0; _lastExecTick = 0; _lastSyncRxMs = 0; _levelDb = Math.Max(0, _levelDb); _levelMs = NowMs;
+            _cardSeq = 0; _emoteSeq = 0; _lastAccepted = 0; _lastExecTick = 0; _lastTick = 0; _lastTickMs = 0; _lastSyncRxMs = 0; _levelDb = Math.Max(0, _levelDb); _levelMs = NowMs;
         }
 
         public static void OnBattleEnded()
@@ -430,8 +432,18 @@ namespace ClashRoyale.Core
             if (battle == null || tick <= 0) return;
             lock (_lock)
             {
-                // Single values scatter by 100 ms; while loading and while following a moved clock they are plain wrong
-                if (battle.ElapsedMs > 6000 && NowMs - _lastSteerMs > 3000) Push(_lag, battle.ElapsedMs - tick * 50, 15);
+                long now = NowMs;
+                int lag = battle.ElapsedMs - tick * 50;
+                if (_lastTickMs == 0 || tick <= _lastTick) { _lastTick = tick; _lastTickMs = now; return; }
+                long dtWall = now - _lastTickMs;
+                if (dtWall < 500) return;   // need at least 0.5 s so single-tick jitter cannot fool the speed check
+                int dtGame = (tick - _lastTick) * 50;
+                _lastTick = tick;
+                _lastTickMs = now;
+                // Ignore ticks while loading (client fast-forwards at ~2.5x to catch up), stuttering, or settling after a clock move
+                if (Math.Abs(dtGame - dtWall) > Math.Max(150, dtWall / 6)) return;
+                if (now - _lastSteerMs <= 3000 || Math.Abs(lag) > 600) return;
+                Push(_lag, lag, 5);
             }
         }
 
@@ -450,8 +462,11 @@ namespace ClashRoyale.Core
             {
                 int queued = (int)Math.Max(0, _cardAirUntilMs - NowMs);   // behind the card played just before
                 int need = queued + _budgetDelay + CopyMs * BudgetCopies() + GuardMs - ClientLeadMs;
-                int extra = FixedExtraTicks ?? Math.Clamp((int)Math.Ceiling(need / 50.0) + _penalty, MinExtraTicks, 20);
-                int t = Math.Max(clientTick + extra, _lastExecTick + 1);  // never overtake our previous card (Mirror copies it)
+                int extra = FixedExtraTicks ?? Math.Clamp((int)Math.Ceiling(need / 50.0) + _penalty, MinExtraTicks, 30);
+                // If this client is still catching up from loading or a stutter, clientTick lags ClockMs: base the deadline on the faster of the two
+                int clockTick = _local?.Battle != null ? (ClockMs(_local.Battle) + 49) / 50 : clientTick;
+                int refTick = FixedExtraTicks.HasValue ? clientTick : Math.Max(clientTick, clockTick);
+                int t = Math.Max(refTick + extra, _lastExecTick + 1);  // never overtake our previous card (Mirror copies it)
                 return _lastExecTick = (t & 1) == LocalRole - 1 ? t : t + 1;
             }
         }
@@ -559,7 +574,14 @@ namespace ClashRoyale.Core
                     AdjustLevel();
                     if (Math.Abs(clock - peerClock) > 5000) return;
                     Push(_delays, clock - peerClock - copy * CopyMs, 5);
-                    if (d > 0 && epoch == _epoch) { _peerDelay = d * 4 - 256; _budgetDelay = _peerDelay.Value; }
+                    if (d > 0 && epoch == _epoch)
+                    {
+                        int est = d * 4 - 256;
+                        // 8-bit delay saturates at +764 ms: infer larger positive skew from our own unclamped delay and RTT
+                        if (d == 255 && _delays.Count > 0) est = Math.Max(est, (int)_rttMs - Median(_delays));
+                        _peerDelay = est;
+                        _budgetDelay = est;
+                    }
                     if (LocalRole == 2) Steer(battle);
                 }
                 else if (type == EMOTE && !Duplicate(raw) && _local.Device != null)
@@ -607,10 +629,10 @@ namespace ClashRoyale.Core
         /// <summary>P2 moves its clock until frames look equally late in both directions (NTP style, no latency constant).</summary>
         private static void Steer(LogicBattle battle)
         {
-            if (_peerDelay == null || _delays.Count < 2 || NowMs - _lastSteerMs < (_steers < 4 ? 1500 : 4000)) return;
+            if (_peerDelay == null || _delays.Count < 2 || NowMs - _lastSteerMs < (_steers < 2 ? 1500 : 4000)) return;
             int err = (Median(_delays) - _peerDelay.Value) / 2;   // > 0: our clock is ahead
             if (Math.Abs(err) < 40) return;
-            int step = -Math.Clamp(_steers < 4 ? err : err / 2, -400, 400);
+            int step = -Math.Clamp(_steers < 2 ? err : err / 2, -400, 400);
             battle.ShiftClockMs(step);
             _delays.Clear();          // both measurements are stale now
             _peerDelay = null;
