@@ -30,8 +30,8 @@ namespace ClashRoyale.Core
     ///
     /// Timing. Clock = the tick the local client would stamp on a card right now (in ms). The client simulates
     /// ClientLeadMs behind that, so a card with tick e can reach the other client until its Clock passes
-    /// e + ClientLeadMs. The original game uses the stamped tick and shows every card a full second after the tap; we know
-    /// how long the link takes, so ChooseExecTick moves the tick forward when that leaves room.
+    /// e + ClientLeadMs. We keep the original 1 s feel (MinExtraTicks = 0) so the extra margin buys repeats and
+    /// noise tolerance, and only push the tick later when the link needs more room.
     /// P2 steers its clock until both directions see the same delay.
     ///
     /// UDP to the modem:   frame + [priority, copies, dB louder (signed)], 0 copies = drop it.  UDP from the modem: frame + [copy index, snr dB + 64].
@@ -46,7 +46,7 @@ namespace ClashRoyale.Core
         private const int MatchCopyMs = 194;    // and of one 16-byte copy
         private const int TypicalLagMs = -50;   // server clock minus client tick, until measured
         private const int GuardMs = 100;        // clock error, client stutter
-        private const int MinExtraTicks = -11;  // never sooner than 450 ms after the tap
+        private const int MinExtraTicks = 0;    // keep the original 1 s feel; the spare time buys repeats against noise
 
         public static int EstimatedOneWayMs = 260;  // only used to align the very start of a match
         public static int? FixedExtraTicks;         // disables the automatic choice (experiments)
