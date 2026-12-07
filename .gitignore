@@ -1,0 +1,11 @@
+__pycache__/
+*.so
+*.dll
+logs/
+# the game and built apps
+apk/
+# fetched by sources.py; our changes to them are in patches/
+ref_astral/
+shell_apk/
+# how I reach my own phone
+phone_local.py

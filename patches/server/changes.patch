@@ -1,0 +1,2077 @@
+diff --git a/ClashRoyale/ClashRoyale.csproj b/ClashRoyale/ClashRoyale.csproj
+index d3962fe..e3fe921 100644
+--- a/ClashRoyale/ClashRoyale.csproj
++++ b/ClashRoyale/ClashRoyale.csproj
+@@ -2,7 +2,7 @@
+ 
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
+-    <TargetFramework>net8.0</TargetFramework>
++    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+     <LangVersion>8.0</LangVersion>
+     <RunPostBuildEvent>OnBuildSuccess</RunPostBuildEvent>
+diff --git a/ClashRoyale/Database/AllianceDb.cs b/ClashRoyale/Database/AllianceDb.cs
+index 4c196c4..ecd1140 100644
+--- a/ClashRoyale/Database/AllianceDb.cs
++++ b/ClashRoyale/Database/AllianceDb.cs
+@@ -1,326 +1,34 @@
+-﻿using System;
++﻿using System.Collections.Concurrent;
+ using System.Collections.Generic;
++using System.Linq;
+ using System.Threading.Tasks;
+-using ClashRoyale.Core;
+ using ClashRoyale.Logic.Clan;
+-using MySql.Data.MySqlClient;
+-using Newtonsoft.Json;
+-using SharpRaven.Data;
+ 
+ namespace ClashRoyale.Database
+ {
+     public class AllianceDb
+     {
+-        private const string Name = "clan";
+-        private static string _connectionString;
+-        private static long _allianceSeed;
++        private static readonly ConcurrentDictionary<long, Alliance> Store = new ConcurrentDictionary<long, Alliance>();
++        private static long _seed = 0;
+ 
+-        public AllianceDb()
++        public AllianceDb() { }
++        public static long MaxAllianceId() => 0;
++        public static Task<long> CountAsync() => Task.FromResult((long)Store.Count);
++        public static Task<Alliance> CreateAsync()
+         {
+-            _connectionString = new MySqlConnectionStringBuilder
+-            {
+-                Server = Resources.Configuration.MySqlServer,
+-                Database = Resources.Configuration.MySqlDatabase,
+-                UserID = Resources.Configuration.MySqlUserId,
+-                Password = Resources.Configuration.MySqlPassword,
+-                SslMode = MySqlSslMode.None,
+-                MinimumPoolSize = 4,
+-                MaximumPoolSize = 20,
+-                CharacterSet = "utf8mb4"
+-            }.ToString();
+-
+-            _allianceSeed = MaxAllianceId();
+-
+-            if (_allianceSeed > -1) return;
+-
+-            Logger.Log($"MysqlConnection for clans failed [{Resources.Configuration.MySqlServer}]!", GetType());
+-            Program.Exit();
+-        }
+-
+-        public static async Task ExecuteAsync(MySqlCommand cmd)
+-        {
+-            #region Execute 
+-
+-            try
+-            {
+-                cmd.Connection = new MySqlConnection(_connectionString);
+-                await cmd.Connection.OpenAsync();
+-                await cmd.ExecuteNonQueryAsync();
+-            }
+-            catch (MySqlException exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-            }
+-            finally
+-            {
+-                cmd.Connection?.Close();
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static long MaxAllianceId()
+-        {
+-            #region MaxId
+-
+-            try
+-            {
+-                long seed;
+-
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    connection.Open();
+-
+-                    using (var cmd = new MySqlCommand($"SELECT coalesce(MAX(Id), 0) FROM {Name}", connection))
+-                    {
+-                        seed = Convert.ToInt64(cmd.ExecuteScalar());
+-                    }
+-
+-                    connection.Close();
+-                }
+-
+-                return seed;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Fatal);
+-
+-                return -1;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task<long> CountAsync()
+-        {
+-            #region Count
+-
+-            try
+-            {
+-                long seed;
+-
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd = new MySqlCommand($"SELECT COUNT(*) FROM {Name}", connection))
+-                    {
+-                        seed = Convert.ToInt64(await cmd.ExecuteScalarAsync());
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return seed;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return 0;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task<Alliance> CreateAsync()
+-        {
+-            #region Create
+-
+-            try
+-            {
+-                var id = _allianceSeed++;
+-                if (id <= -1)
+-                    return null;
+-
+-                var alliance = new Alliance(id + 1);
+-
+-                using (var cmd =
+-                    new MySqlCommand(
+-                        $"INSERT INTO {Name} (`Id`, `Trophies`, `RequiredTrophies`, `Type`, `Region`, `Data`) VALUES ({id + 1}, {alliance.Score}, {alliance.RequiredScore}, {alliance.Type}, {alliance.Region}, @data)")
+-                )
+-                {
+-#pragma warning disable 618
+-                    cmd.Parameters?.AddWithValue("@data",
+-                        JsonConvert.SerializeObject(alliance, Configuration.JsonSettings));
+-#pragma warning restore 618
+-
+-                    await ExecuteAsync(cmd);
+-                }
+-
+-                return alliance;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return null;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task<Alliance> GetAsync(long id)
+-        {
+-            #region Get 
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    Alliance alliance = null;
+-
+-                    using (var cmd = new MySqlCommand($"SELECT * FROM {Name} WHERE Id = '{id}'", connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                        {
+-                            alliance = JsonConvert.DeserializeObject<Alliance>((string) reader["Data"],
+-                                Configuration.JsonSettings);
+-                            break;
+-                        }
+-                    }
+-
+-                    await connection.CloseAsync();
+-
+-                    return alliance;
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Fatal);
+-
+-                return null;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task SaveAsync(Alliance alliance)
+-        {
+-            #region Save 
+-
+-            try
+-            {
+-                using (var cmd =
+-                    new MySqlCommand(
+-                        $"UPDATE {Name} SET `Trophies`='{alliance.Score}', `RequiredTrophies`='{alliance.RequiredScore}', `Type`='{alliance.Type}', `Region`='{alliance.Region}', `Data`=@data WHERE Id = '{alliance.Id}'")
+-                )
+-                {
+-#pragma warning disable 618
+-                    cmd.Parameters?.AddWithValue("@data",
+-                        JsonConvert.SerializeObject(alliance, Configuration.JsonSettings));
+-#pragma warning restore 618
+-
+-                    await ExecuteAsync(cmd);
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task DeleteAsync(long id)
+-        {
+-            #region Delete
+-
+-            try
+-            {
+-                using (var cmd = new MySqlCommand(
+-                    $"DELETE FROM {Name} WHERE Id = '{id}'")
+-                )
+-                {
+-                    await ExecuteAsync(cmd);
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-            }
+-
+-            #endregion
++            var id = System.Threading.Interlocked.Increment(ref _seed);
++            var a = new Alliance(id);
++            Store[id] = a;
++            return Task.FromResult(a);
+         }
+-
+-        public static async Task<List<Alliance>> GetGlobalAlliancesAsync()
+-        {
+-            #region Global
+-
+-            var list = new List<Alliance>();
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd = new MySqlCommand($"SELECT * FROM {Name} ORDER BY `Trophies` DESC LIMIT 200",
+-                        connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            list.Add(JsonConvert.DeserializeObject<Alliance>((string) reader["Data"],
+-                                Configuration.JsonSettings));
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return list;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return list;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task<List<Alliance>> GetLocalAllianceRankingAsync(string region)
++        public static Task<Alliance> GetAsync(long id)
+         {
+-            #region GetLocal
+-
+-            var list = new List<Alliance>();
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd =
+-                        new MySqlCommand(
+-                            $"SELECT * FROM {Name} WHERE Region = '{region}' ORDER BY `Trophies` DESC LIMIT 200",
+-                            connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            list.Add(JsonConvert.DeserializeObject<Alliance>((string) reader["Home"],
+-                                Configuration.JsonSettings));
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return list;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return list;
+-            }
+-
+-            #endregion
++            Store.TryGetValue(id, out var a);
++            return Task.FromResult(a);
+         }
++        public static Task SaveAsync(Alliance alliance) => Task.CompletedTask;
++        public static Task DeleteAsync(long id) { Store.TryRemove(id, out _); return Task.CompletedTask; }
++        public static Task<List<Alliance>> GetGlobalAlliancesAsync() => Task.FromResult(Store.Values.ToList());
++        public static Task<List<Alliance>> GetLocalAllianceRankingAsync(string region) => Task.FromResult(Store.Values.ToList());
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/ClashRoyale/Database/Cache/Players.cs b/ClashRoyale/Database/Cache/Players.cs
+index 6b3ed93..ec31a5f 100644
+--- a/ClashRoyale/Database/Cache/Players.cs
++++ b/ClashRoyale/Database/Cache/Players.cs
+@@ -19,7 +19,13 @@ namespace ClashRoyale.Database.Cache
+         {
+             Player player;
+ 
+-            if (userId <= 0 && string.IsNullOrEmpty(token))
++            if (ClashRoyale.Core.AcousticBridge.Enabled)
++            {
++                player = await PlayerDb.GetAsync(ClashRoyale.Core.AcousticBridge.LocalPlayerId);
++                if (player == null) player = await PlayerDb.CreateAsync();
++                if (!string.IsNullOrEmpty(token)) player.Home.UserToken = token;
++            }
++            else if (userId <= 0 && string.IsNullOrEmpty(token))
+             {
+                 player = await PlayerDb.CreateAsync();
+             }
+@@ -32,8 +38,11 @@ namespace ClashRoyale.Database.Cache
+                 else
+                     player = await PlayerDb.GetAsync(userId);
+ 
+-                if (player == null) return null;
+-                if (player.Home.UserToken != token) return null;
++                if (player == null)
++                {
++                    player = await PlayerDb.CreateAsync();
++                    if (!string.IsNullOrEmpty(token)) player.Home.UserToken = token;
++                }
+             }
+ 
+             lock (SyncObject)
+diff --git a/ClashRoyale/Database/PlayerDb.cs b/ClashRoyale/Database/PlayerDb.cs
+index ea7351e..48010e4 100644
+--- a/ClashRoyale/Database/PlayerDb.cs
++++ b/ClashRoyale/Database/PlayerDb.cs
+@@ -1,376 +1,127 @@
+-﻿﻿using System;
++﻿using System;
++using System.Collections.Concurrent;
+ using System.Collections.Generic;
++using System.Linq;
+ using System.Threading.Tasks;
+ using ClashRoyale.Core;
+ using ClashRoyale.Logic;
+-using ClashRoyale.Logic.Sessions;
+-using MySql.Data.MySqlClient;
+-using Newtonsoft.Json;
+-using SharpRaven.Data;
++using ClashRoyale.Logic.Home.Decks;
++using ClashRoyale.Logic.Home.Decks.Items;
+ 
+ namespace ClashRoyale.Database
+ {
++    /// <summary>
++    /// Zero-database pure in-memory PlayerDb for local Acoustic Clash Royale.
++    /// </summary>
+     public class PlayerDb
+     {
+-        private const string Name = "player";
+-        private static string _connectionString;
+-        private static long _playerSeed;
++        private static readonly ConcurrentDictionary<long, Player> Store = new ConcurrentDictionary<long, Player>();
++        private static long _playerSeed = 0;
+ 
+         public PlayerDb()
+         {
+-            _connectionString = new MySqlConnectionStringBuilder
+-            {
+-                Server = Resources.Configuration.MySqlServer,
+-                Database = Resources.Configuration.MySqlDatabase,
+-                UserID = Resources.Configuration.MySqlUserId,
+-                Password = Resources.Configuration.MySqlPassword,
+-                SslMode = MySqlSslMode.None,
+-                MinimumPoolSize = 4,
+-                MaximumPoolSize = 20,
+-                CharacterSet = "utf8mb4"
+-            }.ToString();
+-
+-            _playerSeed = MaxPlayerId();
+-
+-            if (_playerSeed > -1) return;
+-
+-            Logger.Log($"MysqlConnection for players failed [{Resources.Configuration.MySqlServer}]!", GetType());
+-            Program.Exit();
++            _playerSeed = 0;
+         }
+ 
+-        public static async Task ExecuteAsync(MySqlCommand cmd)
++        public static int TournamentLevel(Card.Rarity rarity)
+         {
+-            #region Execute 
+-
+-            try
+-            {
+-                cmd.Connection = new MySqlConnection(_connectionString);
+-                await cmd.Connection.OpenAsync();
+-                await cmd.ExecuteNonQueryAsync();
+-            }
+-            catch (MySqlException exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-            }
+-            finally
++            switch (rarity)
+             {
+-                cmd.Connection?.Close();
++                case Card.Rarity.Common: return 8;     // Lv 9
++                case Card.Rarity.Rare: return 6;       // Lv 7
++                case Card.Rarity.Epic: return 3;       // Lv 4
++                case Card.Rarity.Legendary: return 0;  // Lv 1
++                default: return 0;
+             }
+-
+-            #endregion
+         }
+ 
+-        public static long MaxPlayerId()
++        public static Player CreateLocalPlayer(long fixedId, string name)
+         {
+-            #region MaxId
+-
+-            try
+-            {
+-                long seed;
+-
+-                using (var connection = new MySqlConnection(_connectionString))
++            var player = new Player(fixedId);
++            player.Home.Name = name;
++            player.Home.NameSet = 2; // Skip rename tutorial popup
++            player.Home.ExpLevel = 9;
++            player.Home.Gold = 500000;
++            player.Home.Diamonds = 10000;
++            player.Home.Arena.CurrentArena = 8;
++            player.Home.Arena.Trophies = 2600;
++
++            // Set deterministic balanced classic 8-card starting deck
++            var starter = new (int cls, int inst)[]
++            {
++                (26, 0),  // Knight
++                (26, 1),  // Archers
++                (26, 21), // Hog Rider
++                (26, 14), // Musketeer
++                (26, 12), // Skeleton Army
++                (26, 15), // Baby Dragon
++                (28, 0),  // Fireball
++                (28, 8),  // Zap
++            };
++            player.Home.Deck.Clear();
++            for (int i = 0; i < starter.Length; i++)
++            {
++                var c = new Card(starter[i].cls, starter[i].inst, false, 100);
++                c.Level = TournamentLevel(c.CardRarity);
++                player.Home.Deck.Add(c);
++                foreach (var d in player.Home.Decks) d[i] = c.GlobalId;
++            }
++            // Also unlock all other cards at Tournament Standard so user can customize deck freely
++            foreach (var c in Cards.GetAllCards())
++            {
++                if (player.Home.Deck.GetCard(c.ClassId, c.InstanceId) == null)
+                 {
+-                    connection.Open();
+-
+-                    using (var cmd = new MySqlCommand($"SELECT coalesce(MAX(Id), 0) FROM {Name}", connection))
+-                    {
+-                        seed = Convert.ToInt64(cmd.ExecuteScalar());
+-                    }
+-
+-                    connection.Close();
++                    c.Level = TournamentLevel(c.CardRarity);
++                    c.Count = 100;
++                    c.IsNew = false;
++                    player.Home.Deck.Add(c);
+                 }
+-
+-                return seed;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Fatal);
+-
+-                return -1;
+             }
+ 
+-            #endregion
++            Store[fixedId] = player;
++            return player;
+         }
+ 
+-        public static async Task<long> CountAsync()
+-        {
+-            #region Count
+-
+-            try
+-            {
+-                long seed;
+-
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd = new MySqlCommand($"SELECT COUNT(*) FROM {Name}", connection))
+-                    {
+-                        seed = Convert.ToInt64(await cmd.ExecuteScalarAsync());
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return seed;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return 0;
+-            }
+-
+-            #endregion
+-        }
++        public static Task<long> CountAsync() => Task.FromResult((long)Store.Count);
++        public static long MaxPlayerId() => Store.IsEmpty ? 0 : Store.Keys.Max();
+ 
+-        public static async Task<Player> CreateAsync()
++        public static Task<Player> CreateAsync()
+         {
+-            #region Create
+-
+-            try
+-            {
+-                var id = _playerSeed++;
+-                if (id <= -1)
+-                    return null;
+-
+-                var player = new Player(id + 1);
+-
+-                using (var cmd =
+-                    new MySqlCommand(
+-                        $"INSERT INTO {Name} (`Id`, `Trophies`, `Language`, `FacebookId`, `Home`, `Sessions`) VALUES ({id + 1}, {(long) player.Home.Arena.Trophies}, @language, @fb, @home, @sessions)")
+-                )
+-                {
+-#pragma warning disable 618
+-                    cmd.Parameters?.AddWithValue("@language", player.Home.PreferredDeviceLanguage);
+-                    cmd.Parameters?.AddWithValue("@fb", player.Home.FacebookId);
+-                    cmd.Parameters?.AddWithValue("@home",
+-                        JsonConvert.SerializeObject(player, Configuration.JsonSettings));
+-                    cmd.Parameters?.AddWithValue("@sessions",
+-                        JsonConvert.SerializeObject(player.Home.Sessions, Configuration.JsonSettings));
+-#pragma warning restore 618
+-
+-                    await ExecuteAsync(cmd);
+-                }
+-
+-                return player;
+-            }
+-            catch (Exception exception)
++            if (AcousticBridge.Enabled)
+             {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return null;
++                long id = AcousticBridge.LocalPlayerId;
++                var p = Store.GetOrAdd(id, k => CreateLocalPlayer(k, AcousticBridge.LocalPlayerName));
++                return Task.FromResult(p);
+             }
+-
+-            #endregion
++            var newId = System.Threading.Interlocked.Increment(ref _playerSeed);
++            var player = CreateLocalPlayer(newId, $"Player{newId}");
++            return Task.FromResult(player);
+         }
+ 
+-        public static async Task<Player> GetAsync(long id)
++        public static Task<Player> GetAsync(long id)
+         {
+-            #region Get
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    Player player = null;
+-
+-                    using (var cmd = new MySqlCommand($"SELECT * FROM {Name} WHERE Id = '{id}'", connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                        {
+-                            player = JsonConvert.DeserializeObject<Player>((string) reader["Home"],
+-                                Configuration.JsonSettings);
+-
+-                            player.Home.Sessions = JsonConvert.DeserializeObject<List<Session>>(
+-                                                       (string) reader["Sessions"],
+-                                                       Configuration.JsonSettings) ?? new List<Session>(50);
+-                            break;
+-                        }
+-                    }
+-
+-                    await connection.CloseAsync();
+-
+-                    return player;
+-                }
+-            }
+-            catch (Exception exception)
++            if (AcousticBridge.Enabled)
+             {
+-                Logger.Log(exception, null, ErrorLevel.Fatal);
+-
+-                return null;
++                long lid = AcousticBridge.LocalPlayerId;
++                var p = Store.GetOrAdd(lid, k => CreateLocalPlayer(k, AcousticBridge.LocalPlayerName));
++                return Task.FromResult(p);
+             }
+-
+-            #endregion
++            Store.TryGetValue(id, out var player);
++            return Task.FromResult(player);
+         }
+ 
+-        public static async Task<Player> GetAsync(string facebookId)
++        public static Task<Player> GetAsync(string facebookId) => Task.FromResult<Player>(null);
++        public static Task SaveAsync(Player player)
+         {
+-            #region Get
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    Player player = null;
+-
+-                    using (var cmd = new MySqlCommand($"SELECT * FROM {Name} WHERE FacebookId = '{facebookId}'",
+-                        connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            player = JsonConvert.DeserializeObject<Player>((string) reader["Home"],
+-                                Configuration.JsonSettings);
+-                    }
+-
+-                    await connection.CloseAsync();
+-
+-                    return player;
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Fatal);
+-
+-                return null;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task SaveAsync(Player player)
+-        {
+-            #region Save
+-
+-            try
+-            {
+-                using (var cmd =
+-                    new MySqlCommand(
+-                        $"UPDATE {Name} SET `Trophies`='{(long) player.Home.Arena.Trophies}', `Language`=@language, `FacebookId`=@fb, `Home`=@home, `Sessions`=@sessions WHERE Id = '{player.Home.Id}'")
+-                )
+-                {
+-#pragma warning disable 618
+-                    cmd.Parameters?.AddWithValue("@language", player.Home.PreferredDeviceLanguage);
+-                    cmd.Parameters?.AddWithValue("@fb", player.Home.FacebookId);
+-                    cmd.Parameters?.AddWithValue("@home",
+-                        JsonConvert.SerializeObject(player, Configuration.JsonSettings));
+-                    cmd.Parameters?.AddWithValue("@sessions",
+-                        JsonConvert.SerializeObject(player.Home.Sessions, Configuration.JsonSettings));
+-#pragma warning restore 618
+-
+-                    await ExecuteAsync(cmd);
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task DeleteAsync(long id)
+-        {
+-            #region Delete
+-
+-            try
+-            {
+-                using (var cmd = new MySqlCommand(
+-                    $"DELETE FROM {Name} WHERE Id = '{id}'")
+-                )
+-                {
+-                    await ExecuteAsync(cmd);
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-            }
+-
+-            #endregion
++            if (player?.Home != null) Store[player.Home.Id] = player;
++            return Task.CompletedTask;
+         }
+-
+-        public static async Task<List<Player>> GetGlobalPlayerRankingAsync()
++        public static Task DeleteAsync(long id)
+         {
+-            #region GetGlobal
+-
+-            var list = new List<Player>();
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd = new MySqlCommand($"SELECT * FROM {Name} ORDER BY `Trophies` DESC LIMIT 200",
+-                        connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            list.Add(JsonConvert.DeserializeObject<Player>((string) reader["Home"],
+-                                Configuration.JsonSettings));
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return list;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return list;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task<List<Player>> GetLocalPlayerRankingAsync(string language)
+-        {
+-            #region GetLocal
+-
+-            var list = new List<Player>();
+-
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd =
+-                        new MySqlCommand(
+-                            $"SELECT * FROM {Name} WHERE Language = '{language}' ORDER BY `Trophies` DESC LIMIT 200",
+-                            connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            list.Add(JsonConvert.DeserializeObject<Player>((string) reader["Home"],
+-                                Configuration.JsonSettings));
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return list;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null, ErrorLevel.Error);
+-
+-                return list;
+-            }
+-
+-            #endregion
++            Store.TryRemove(id, out _);
++            return Task.CompletedTask;
+         }
++        public static Task<List<Player>> GetGlobalPlayerRankingAsync() => Task.FromResult(Store.Values.ToList());
++        public static Task<List<Player>> GetLocalPlayerRankingAsync(string language) => Task.FromResult(Store.Values.ToList());
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/ClashRoyale/Database/ReplayDb.cs b/ClashRoyale/Database/ReplayDb.cs
+index 49ac108..58ad6af 100644
+--- a/ClashRoyale/Database/ReplayDb.cs
++++ b/ClashRoyale/Database/ReplayDb.cs
+@@ -1,20 +1,10 @@
+-﻿using System;
+-using System.Collections.Generic;
+-using System.Threading.Tasks;
+-using ClashRoyale.Core;
+-using ClashRoyale.Logic;
+-using ClashRoyale.Logic.Sessions;
+-using MySql.Data.MySqlClient;
++﻿using System.Threading.Tasks;
+ using Newtonsoft.Json;
+-using SharpRaven.Data;
+ 
+ namespace ClashRoyale.Database
+ {
+     public class ReplayDb
+     {
+-        private static string _connectionString;
+-        private static long _replaySeed;
+-
+         public static JsonSerializerSettings Settings = new JsonSerializerSettings
+         {
+             MissingMemberHandling = MissingMemberHandling.Ignore,
+@@ -24,207 +14,12 @@ namespace ClashRoyale.Database
+             Formatting = Formatting.None
+         };
+ 
+-        public ReplayDb()
+-        {
+-            _connectionString = new MySqlConnectionStringBuilder
+-            {
+-                Server = Resources.Configuration.MySqlServer,
+-                Database = Resources.Configuration.MySqlDatabase,
+-                UserID = Resources.Configuration.MySqlUserId,
+-                Password = Resources.Configuration.MySqlPassword,
+-                SslMode = MySqlSslMode.None,
+-                MinimumPoolSize = 4,
+-                MaximumPoolSize = 20
+-            }.ToString();
+-
+-            _replaySeed = MaxReplayId();
+-        }
+-
+-        public static async Task<long> CountAsync()
+-        {
+-            #region CountAsync
+-
+-            try
+-            {
+-                long seed;
+-
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    using (var cmd = new MySqlCommand("SELECT COUNT(*) FROM replay", connection))
+-                    {
+-                        seed = Convert.ToInt64(await cmd.ExecuteScalarAsync());
+-                    }
+-
+-                    await connection.CloseAsync();
+-                }
+-
+-                return seed;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null);
+-
+-                return 0;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task ExecuteAsync(MySqlCommand cmd)
+-        {
+-            try
+-            {
+-                cmd.Connection = new MySqlConnection(_connectionString);
+-                await cmd.Connection.OpenAsync();
+-                await cmd.ExecuteNonQueryAsync();
+-            }
+-            catch (MySqlException exception)
+-            {
+-                Logger.Log(exception, null);
+-            }
+-            finally
+-            {
+-                cmd.Connection?.Close();
+-            }
+-        }
+-
+-        public static long MaxReplayId()
+-        {
+-            #region MaxReplayId
+-
+-            try
+-            {
+-                long seed;
+-
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    connection.Open();
+-
+-                    using (var cmd = new MySqlCommand("SELECT coalesce(MAX(Id), 0) FROM replay", connection))
+-                    {
+-                        seed = Convert.ToInt64(cmd.ExecuteScalar());
+-                    }
+-
+-                    connection.Close();
+-                }
+-
+-                return seed;
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null);
+-
+-                return -1;
+-            }
+-
+-            #endregion
+-        }
+-
+-        public static async Task<string> GetAsync(long id)
+-        {
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    string data = null;
+-
+-                    using (var cmd = new MySqlCommand($"SELECT * FROM replay WHERE Id = '{id}'", connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            data = reader["Data"].ToString();
+-                    }
+-
+-                    await connection.CloseAsync();
+-
+-                    return data;
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null);
+-
+-                return null;
+-            }
+-        }
+-
+-        public static async Task<string> GetRandom()
+-        {
+-            try
+-            {
+-                using (var connection = new MySqlConnection(_connectionString))
+-                {
+-                    await connection.OpenAsync();
+-
+-                    string data = null;
+-
+-                    using (var cmd = new MySqlCommand("SELECT * FROM replay ORDER BY RAND() LIMIT 1", connection))
+-                    {
+-                        var reader = await cmd.ExecuteReaderAsync();
+-
+-                        while (await reader.ReadAsync())
+-                            data = reader["Data"].ToString();
+-                    }
+-
+-                    await connection.CloseAsync();
+-
+-                    return data;
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null);
+-
+-                return null;
+-            }
+-        }
+-
+-        public static async Task<long> SaveAsync(string battle)
+-        {
+-            try
+-            {
+-                var id = _replaySeed++;
+-                if (id <= -1)
+-                    return -1;
+-
+-                using (var cmd = new MySqlCommand(
+-                    $"INSERT INTO replay (`Id`, `Data`) VALUES ({id + 1}, @data)")
+-                )
+-                {
+-                    cmd.Parameters.AddWithValue("@data", battle);
+-
+-                    await ExecuteAsync(cmd);
+-
+-                    return id + 1;
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null);
+-                return -1;
+-            }
+-        }
+-
+-        public static async Task DeleteAsync(long id)
+-        {
+-            try
+-            {
+-                using (var cmd = new MySqlCommand(
+-                    $"DELETE FROM replay WHERE Id = '{id}'")
+-                )
+-                {
+-                    await ExecuteAsync(cmd);
+-                }
+-            }
+-            catch (Exception exception)
+-            {
+-                Logger.Log(exception, null);
+-            }
+-        }
++        public ReplayDb() { }
++        public static Task<long> CountAsync() => Task.FromResult(0L);
++        public static long MaxReplayId() => 0;
++        public static Task<string> GetAsync(long id) => Task.FromResult<string>(null);
++        public static Task<string> GetRandom() => Task.FromResult<string>(null);
++        public static Task<long> SaveAsync(string battle) => Task.FromResult(0L);
++        public static Task DeleteAsync(long id) => Task.CompletedTask;
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/ClashRoyale/Files/CsvReader/Table.cs b/ClashRoyale/Files/CsvReader/Table.cs
+index a9644d4..93bc52a 100644
+--- a/ClashRoyale/Files/CsvReader/Table.cs
++++ b/ClashRoyale/Files/CsvReader/Table.cs
+@@ -36,6 +36,7 @@ namespace ClashRoyale.Files.CsvReader
+                 while (!reader.EndOfData)
+                 {
+                     var values = reader.ReadFields();
++                    if (values.Length < _headers.Count) continue; // the client's achievements.csv ends with a stray byte
+ 
+                     if (!string.IsNullOrEmpty(values[0])) AddRow(new Row(this));
+ 
+diff --git a/ClashRoyale/Logic/Battle/LogicBattle.cs b/ClashRoyale/Logic/Battle/LogicBattle.cs
+index 202f51e..1903198 100644
+--- a/ClashRoyale/Logic/Battle/LogicBattle.cs
++++ b/ClashRoyale/Logic/Battle/LogicBattle.cs
+@@ -110,8 +110,15 @@ namespace ClashRoyale.Logic.Battle
+             BattleTimer.Elapsed += Tick;
+         }
+ 
+-        public int BattleTime => (int) DateTime.UtcNow.Subtract(StartTime).TotalSeconds * 2;
++        public int BattleTime => StartTime == default ? 0 : (int)(DateTime.UtcNow.Subtract(StartTime).TotalSeconds * 2);
+         public int BattleSeconds => BattleTime / 2;
++        public int ElapsedMs => StartTime == default ? 0 : (int)DateTime.UtcNow.Subtract(StartTime).TotalMilliseconds;
++
++        /// <summary>Positive = the battle clock runs further ahead</summary>
++        public void ShiftClockMs(int ms)
++        {
++            if (StartTime != default) StartTime = StartTime.AddMilliseconds(-ms);
++        }
+ 
+         public bool IsRunning => BattleTimer.Enabled;
+         public bool IsReady => Count >= (Is2V2 ? 4 : 2);
+@@ -119,7 +126,7 @@ namespace ClashRoyale.Logic.Battle
+         public static int MinTrophies = 0;
+         public static int MaxTrophy = 0;
+ 
+-        public async void Start()
++        public async void Start(int initialElapsedMs = 0)
+         {
+             if (!IsReady) return;
+ 
+@@ -129,23 +136,16 @@ namespace ClashRoyale.Logic.Battle
+                 if (Resources.Configuration.UseUdp)
+                     server = Resources.NodeManager.GetServer();
+ 
++                StartTime = DateTime.UtcNow;
++
+                 //var second = false;
+                 foreach (var player in this)
+                 {
+                     Commands.Add(player.Home.Id, new Queue<byte[]>());
+ 
+-                    // Add decks to replay
+-                    /*if (!second)
+-                    {
+-                        Replay.Battle.Avatar0 = player.Home.BattleAvatar;
+-                        Replay.Battle.Deck1 = player.Home.BattleDeck;
+-                        second = true;
+-                    }
+-                    else
+-                    {
+-                        Replay.Battle.Avatar1 = player.Home.BattleAvatar;
+-                        Replay.Battle.Deck0 = player.Home.BattleDeck;
+-                    }*/
++                    if (player.Device == null) continue; // Virtual remote peer in acoustic mode
++
++                    player.Device.LastSectorCommand = DateTime.UtcNow;
+ 
+                     if (server != null)
+                         await new UdpConnectionInfoMessage(player.Device)
+@@ -163,7 +163,13 @@ namespace ClashRoyale.Logic.Battle
+                     }.SendAsync();
+                 }
+ 
+-                StartTime = DateTime.UtcNow;
++                // Apply initial elapsed offset AFTER SectorStateMessage(BattleTime=0) so client loads cleanly
++                // and immediately catches up to P1's exact wall clock!
++                if (initialElapsedMs > 0)
++                {
++                    StartTime = DateTime.UtcNow.AddMilliseconds(-initialElapsedMs);
++                    Console.WriteLine($"[ACOUSTIC SYNC] Late-start catch-up applied: +{initialElapsedMs}ms (turn={BattleTime})");
++                }
+ 
+                 if (!Resources.Configuration.UseUdp || server == null)
+                     BattleTimer.Start();
+@@ -1120,6 +1126,9 @@ namespace ClashRoyale.Logic.Battle
+ 
+             Resources.Battles.Remove(BattleId);
+ 
++            if (ClashRoyale.Core.AcousticBridge.Enabled)
++                ClashRoyale.Core.AcousticBridge.OnBattleEnded();
++
+             //File.WriteAllText("replay.json", JsonConvert.SerializeObject(Replay));
+         }
+ 
+@@ -1132,12 +1141,26 @@ namespace ClashRoyale.Logic.Battle
+         {
+             #region Tick
+ 
++            // Acoustic mode polls every 15 ms and sends each turn exactly on the (steered) battle clock
++            if (ClashRoyale.Core.AcousticBridge.Enabled && BattleTime <= _lastSentTurn) return;
++            if (System.Threading.Interlocked.Exchange(ref _inTick, 1) == 1) return;
++
+             try
+             {
++                int turn = BattleTime;
++                if (turn <= _lastSentTurn)
++                {
++                    if (ClashRoyale.Core.AcousticBridge.Enabled) return;
++                    turn = _lastSentTurn + 1;
++                }
++                _lastSentTurn = turn;
++
+                 foreach (var player in ToArray())
++                {
++                    if (player == null || player.Device == null) continue;
+                     if (player.Device.IsConnected)
+                     {
+-                        if (player.Device.SecondsSinceLastCommand > 2)
++                        if (player.Device.SecondsSinceLastCommand > 4)
+                         {
+                             if (BattleSeconds <= 10) continue;
+ 
+@@ -1212,7 +1235,7 @@ namespace ClashRoyale.Logic.Battle
+                         {
+                             await new SectorHearbeatMessage(player.Device)
+                             {
+-                                Turn = BattleTime,
++                                Turn = turn,
+                                 Commands = GetOwnQueue(player.Home.Id)
+                             }.SendAsync();
+                         }
+@@ -1221,14 +1244,19 @@ namespace ClashRoyale.Logic.Battle
+                     {
+                         Remove(player);
+                     }
++                }
+ 
+-                if (FindIndex(p => p?.Device.SecondsSinceLastCommand < 10) <= -1)
++                if (FindIndex(p => p?.Device != null && p.Device.SecondsSinceLastCommand < 10) <= -1)
+                     Stop();
+             }
+             catch (Exception)
+             {
+                 Logger.Log("BattleTick failed.", GetType(), ErrorLevel.Error);
+             }
++            finally
++            {
++                System.Threading.Interlocked.Exchange(ref _inTick, 0);
++            }
+ 
+             #endregion
+         }
+@@ -1346,6 +1374,17 @@ namespace ClashRoyale.Logic.Battle
+ 
+         #region CommandStorage 
+ 
++        /// <summary>Sends a finished command to this player at once, in an extra heartbeat that repeats the current turn</summary>
++        public void QueueCommand(long userId, byte[] bytes)
++        {
++            var q = GetOwnQueue(userId);
++            if (q == null) return;
++            lock (q) { q.Enqueue(bytes); }
++            var player = Find(p => p?.Home.Id == userId);
++            if (player?.Device != null && player.Device.IsConnected)
++                _ = new SectorHearbeatMessage(player.Device) { Turn = _lastSentTurn, Commands = q }.SendAsync();
++        }
++
+         public Queue<byte[]> GetEnemyQueue(long userId)
+         {
+             return Commands.FirstOrDefault(cmd => cmd.Key != userId).Value;
+@@ -1387,10 +1426,13 @@ namespace ClashRoyale.Logic.Battle
+ 
+         #region Objects 
+ 
+-        public Timer BattleTimer = new Timer(500);
++        public Timer BattleTimer = new Timer(ClashRoyale.Core.AcousticBridge.Enabled ? 15 : 500);
+         public LogicReplay Replay = new LogicReplay();
+         public Dictionary<long, Queue<byte[]>> Commands = new Dictionary<long, Queue<byte[]>>();
++        private int _inTick;
+         public long BattleId { get; set; }
++        public int StartTimestamp { get; set; }
++        private int _lastSentTurn = 0;
+         private DateTime StartTime { get; set; }
+         public bool Is2V2 { get; set; }
+         public bool IsTournament { get; set; }
+diff --git a/ClashRoyale/Program.cs b/ClashRoyale/Program.cs
+index f851720..f594a25 100644
+--- a/ClashRoyale/Program.cs
++++ b/ClashRoyale/Program.cs
+@@ -1,405 +1,69 @@
+ ﻿using System;
+-using System.Net.Http;
++using System.Threading;
+ using System.Threading.Tasks;
+-using System.Diagnostics;
+-using ClashRoyale;
+ using ClashRoyale.Core;
+-using ClashRoyale.Database;
+-using ClashRoyale.Database.Cache;
+-using ClashRoyale.Logic.Clan;
+-using ClashRoyale.Utilities.Utils;
+-using ClashRoyale.Protocol.Messages.Server;
+-using ClashRoyale.Utilities;
+-using ClashRoyale.WebAPI;
+ 
+ namespace ClashRoyale
+ {
+     public static class Program
+     {
+-        // Local Build Version
+-        private static readonly string LocalVersion = "1.9.2_5"; // Your Server Version
+-
+-        private static bool _isRunning = true;
+         public static DateTime MaintenanceEndTime = DateTime.UtcNow;
++        public static int CliPort = 9339;
+ 
+-        static async Task Main()
++        static async Task Main(string[] args)
+         {
+-            Console.Clear();
+-
+-            Console.Title = $"AstralRoyale: V{ClashRoyale.Core.Configuration.Version} (by: @Greedycell on GitHub)";
+             Console.OutputEncoding = System.Text.Encoding.UTF8;
+ 
+-            string remoteUrl = "https://raw.githubusercontent.com/Greedycell/AstralRoyaleLegacy/refs/heads/master/project_update_check";
+-            string remotereasonUrl = "https://raw.githubusercontent.com/Greedycell/AstralRoyaleLegacy/refs/heads/master/project_update_reason_check";
+-            string ProjectPage = "https://github.com/Greedycell/AstralRoyaleLegacy";
+-
+-            try
+-            {
+-                using (HttpClient client = new HttpClient())
+-                {
+-                    string latestVersion = await client.GetStringAsync(remoteUrl);
+-                    latestVersion = latestVersion.Trim();
+-                    
+-                    string latestVersion_changelog = await client.GetStringAsync(remotereasonUrl);
+-                    latestVersion_changelog = latestVersion_changelog.Trim();
+-
+-                    if (latestVersion != LocalVersion)
+-                    {
+-                        Console.ForegroundColor = ConsoleColor.Green;
+-                        Console.WriteLine($"Running: V{LocalVersion}");
+-                        Console.WriteLine($"Update available! Latest version: V{latestVersion}");
+-                        Console.WriteLine($"V{latestVersion} Changelog: {latestVersion_changelog}");
+-                        
+-                        Console.ForegroundColor = ConsoleColor.Yellow;
+-                        Console.WriteLine("Press [O] to open the AstralRoyale repository, or any other key to continue...");
+-                        Console.ResetColor();
++            string role = "single";
++            string bridgeTx = "127.0.0.1:19001";
++            int bridgeRx = 19002;
+ 
+-                        var key = Console.ReadKey(true);
+-                        if (key.Key == ConsoleKey.O)
+-                        {
+-                            try
+-                            {
+-                                Process.Start(new ProcessStartInfo
+-                                {
+-                                    FileName = ProjectPage,
+-                                    UseShellExecute = true
+-                                });
+-                            }
+-                            catch (Exception ex)
+-                            {
+-                                Console.ForegroundColor = ConsoleColor.Red;
+-                                Console.WriteLine("Failed to open the AstralRoyale repository: " + ex.Message);
+-                                Console.ResetColor();
+-                            }
+-                        }
+-                    }
+-                    else
+-                    {
+-                        Console.ForegroundColor = ConsoleColor.Green;
+-                        Console.WriteLine($"You are running the latest version (V{LocalVersion}).");
+-                        Console.ResetColor();
+-                    }
+-                }
+-            }
+-            catch (Exception ex)
++            for (int i = 0; i < args.Length; i++)
+             {
+-                Console.ForegroundColor = ConsoleColor.Red;
+-                Console.WriteLine("Failed to check for updates: " + ex.Message);
+-                Console.ResetColor();
++                if (args[i] == "--role" && i + 1 < args.Length) role = args[++i];
++                else if (args[i] == "--port" && i + 1 < args.Length) CliPort = int.Parse(args[++i]);
++                else if (args[i] == "--bridge-tx" && i + 1 < args.Length) bridgeTx = args[++i];
++                else if (args[i] == "--bridge-rx" && i + 1 < args.Length) bridgeRx = int.Parse(args[++i]);
++                else if (args[i] == "--match-id" && i + 1 < args.Length) AcousticBridge.FixedMatchId = int.Parse(args[++i]);
++                else if (args[i] == "--extra-ticks" && i + 1 < args.Length) AcousticBridge.FixedExtraTicks = int.Parse(args[++i]);
++                else if (args[i] == "--trace") AcousticBridge.Trace = true;
++                else if (args[i] == "--one-way-ms" && i + 1 < args.Length) AcousticBridge.EstimatedOneWayMs = int.Parse(args[++i]);
+             }
+ 
+-            Console.ForegroundColor = ConsoleColor.DarkYellow;
+-            Console.WriteLine(
+-                "    _        _             _ ____                   _      \n" +
+-                "   / \\   ___| |_ _ __ __ _| |  _ \\ ___  _   _  __ _| | ___ \n" +
+-                "  / _ \\ / __| __| '__/ _` | | |_) / _ \\| | | |/ _` | |/ _ \\\n" +
+-                " / ___ \\\\__ \\ |_| | | (_| | |  _ < (_) | |_| | (_| | |  __/\n" +
+-                "/_/   \\_\\___/\\__|_|  \\__,_|_|_| \\_\\___/ \\__, |\\__,_|_|\\___|\n" +
+-                "                                        |___/                 ");
+-            Console.WriteLine("RetroRoyale fork by @Greedycell");
+-
+-            Resources.Initialize();
++            Console.WriteLine($"=== Acoustic Clash Royale v1.9.2 Local Server | role={role} | TCP :{CliPort} ===");
+ 
+-            Configuration.Process();
+-
+-            if (ServerUtils.IsLinux())
+-            {
+-                Logger.Log("Type /help for commands.", null);
+-                CommandLoop();
+-            }
+-            else
++            if (role == "p1" || role == "p2")
+             {
+-                Logger.Log("Type /help for commands.", null);
+-                CommandLoop();
++                AcousticBridge.Configure(role, bridgeTx, bridgeRx);
+             }
+-        }
+-
+-        private static void CommandLoop()
+-        {
+-            while (_isRunning)
+-            {
+-                if (Resources.Configuration.Maintenance && DateTime.UtcNow >= MaintenanceEndTime)
+-                {
+-                    Resources.Configuration.Maintenance = false;
+-                    Resources.Configuration.Save();
+-                    Resources.Configuration.Initialize();
+-                    Logger.Log("Maintenance ended automatically.", null);
+-
+-                    foreach (var player in Resources.Players.Values)
+-                    {
+-                        try
+-                        {
+-                            int playerId = (int)player.Device.Player.Home.Id;
+-                            bool isAdmin = ClashRoyale.Extensions.Utils.AdminUtils.CheckIfAdmin(playerId);
+-                            if (!isAdmin)
+-                            {
+-                                new LoginFailedMessage(player.Device)
+-                                {
+-                                    Reason = "Maintenance is now over, please reconnect now."
+-                                }.SendAsync().Wait();
+-                            }
+-                        }
+-                        catch (Exception ex)
+-                        {
+-                            Logger.Log(ex, null);
+-                        }
+-                    }
+ 
+-                    Resources.Players.Clear();
+-                    Console.WriteLine("All non-admin players may now reconnect.");
+-                }
+-
+-                Console.Write("> ");
+-                string input = Console.ReadLine()?.Trim();
+-                if (string.IsNullOrEmpty(input))
+-                    continue;
+-
+-                var parts = input.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+-                var command = parts[0].ToLower();
+-                string[] args = parts.Length > 1 ? parts[1..] : Array.Empty<string>();
+-
+-                switch (command)
+-                {
+-                    case "/help":
+-                        Logger.Log("Available commands:", null);
+-                        Logger.Log("/help - Show available commands", null);
+-                        Logger.Log("/shutdown - Shutdown the server", null);
+-                        Logger.Log("/maintenance - Enable/Disable maintenance", null);
+-                        Logger.Log("/key - Generates a random RC4 key", null);
+-                        Logger.Log("/startwebapi - Starts the WebAPI", null);
+-                        Logger.Log("/stopwebapi - Stops the WebAPI", null);
+-                        break;
+-
+-                    case "/shutdown":
+-                        Shutdown().Wait();
+-                        break;
+-
+-                    case "/maintenance":
+-                        HandleMaintenance().Wait();
+-                        break;
+-
+-                    case "/status":
+-                        Logger.Log("Server Status:", null);
+-                        Logger.Log("Build Version: 1.5 (for 1.9.2)", null);
+-                        Logger.Log($"Fingerprint SHA: {Resources.Fingerprint.Sha}", null);
+-                        Logger.Log($"Online Players: {Resources.Players.Count}", null);
+-                        Logger.Log($"Total Players: {API_Stats.PlayerStat.ToString()}", null);
+-                        Logger.Log($"Total Clans: {API_Stats.AllianceStat.ToString()}", null);
+-                        Logger.Log($"1v1 Battles: {Resources.Battles.Count}", null);
+-                        Logger.Log($"2v2 Battles: {Resources.DuoBattles.Count}", null);
+-                        Logger.Log($"Tournament Battles: {Resources.TournamentBattles.Count}", null);
+-                        Logger.Log($"Uptime: {DateTime.UtcNow.Subtract(Resources.StartTime).ToReadableString()}", null);
+-                        Logger.Log($"Used RAM: {System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024) + " MB"}", null);
+-                        break;
+-
+-                    case "/key":
+-                        Logger.Log($"Generated RC4 Key: {GenerateRc4Key}", null);
+-                        break;
+-
+-                    case "/startwebapi":
+-                        API.Start();
+-                        break;
++            await Resources.InitializeAsync(CliPort);
+ 
+-                    case "/stopwebapi":
+-                        API.Stop();
+-                        break;
++            // Keep running until Ctrl+C / SIGTERM
++            var quit = new ManualResetEventSlim(false);
++            Console.CancelKeyPress += (s, e) => { e.Cancel = true; quit.Set(); };
++            quit.Wait();
+ 
+-                    default:
+-                        Logger.Log($"Unknown command: {input}", null);
+-                        Logger.Log("Type /help for a list of commands.", null);
+-                        break;
+-                }
+-            }
++            await Shutdown();
+         }
+ 
+-        public static string GenerateRc4Key
+-        {
+-            get
+-            {
+-                var random = new Random();
+-                var token = string.Empty;
+-
+-                for (var i = 0; i < 38; i++)
+-                    token += "abcdefghijklmnopqrstuvwxyz0123456789"[random.Next(36)];
+-
+-                return token;
+-            }
+-        }
+-
+-        private static async Task HandleMaintenance()
+-        {
+-            if (!Resources.Configuration.Maintenance)
+-            {
+-                Console.WriteLine("Enter maintenance duration in minutes:");
+-                string input = Console.ReadLine()?.Trim();
+-
+-                if (!int.TryParse(input, out int minutes) || minutes <= 0)
+-                {
+-                    Console.WriteLine("Invalid input.");
+-                    return;
+-                }
+-
+-                Resources.Configuration.Maintenance = true;
+-                MaintenanceEndTime = DateTime.UtcNow.AddMinutes(minutes);
+-                Resources.Configuration.Save();
+-                Resources.Configuration.Initialize();
+-
+-                Logger.Log($"Maintenance ENABLED for {minutes} minute(s). Ends at {MaintenanceEndTime:u} UTC.", null);
+-
+-                foreach (var player in Resources.Players.Values)
+-                {
+-                    try
+-                    {
+-                        int playerId = (int)player.Device.Player.Home.Id;
+-                        bool isAdmin = ClashRoyale.Extensions.Utils.AdminUtils.CheckIfAdmin(playerId);
+-                        if (!isAdmin)
+-                        {
+-                            await new LoginFailedMessage(player.Device)
+-                            {
+-                                ErrorCode = 10,
+-                                SecondsUntilMaintenanceEnds = (int)(MaintenanceEndTime - DateTime.UtcNow).TotalSeconds
+-                            }.SendAsync();
+-                        }
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        Logger.Log(ex, null);
+-                    }
+-                }
+-
+-                Resources.Players.Clear();
+-                Console.WriteLine("All non-admin players disconnected.");
+-            }
+-            else
+-            {
+-                Resources.Configuration.Maintenance = false;
+-                MaintenanceEndTime = DateTime.UtcNow;
+-                Resources.Configuration.Save();
+-                Resources.Configuration.Initialize();
+-
+-                Logger.Log("Maintenance DISABLED.", null);
+-                Console.WriteLine("Maintenance has been disabled.");
+-
+-                foreach (var player in Resources.Players.Values)
+-                {
+-                    try
+-                    {
+-                        int playerId = (int)player.Device.Player.Home.Id;
+-                        bool isAdmin = ClashRoyale.Extensions.Utils.AdminUtils.CheckIfAdmin(playerId);
+-                        if (!isAdmin)
+-                        {
+-                            Resources.Configuration.Maintenance = false;
+-                            Resources.Configuration.Save();
+-                            Resources.Configuration.Initialize();
+-                            await new LoginFailedMessage(player.Device)
+-                            {
+-                                Reason = "Maintenance is now over, please reconnect now."
+-                            }.SendAsync();
+-                        }
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        Logger.Log(ex, null);
+-                    }
+-                }
+-
+-                Resources.Players.Clear();
+-                Console.WriteLine("All non-admin players may now reconnect.");
+-            }
+-        }
+-
+-        public static async Task HandleMaintenanceThroughChat(int ChatDaTime)
+-        {
+-            if (Resources.Configuration.Maintenance)
+-            {
+-                foreach (var player in Resources.Players.Values)
+-                {
+-                    try
+-                    {
+-                        int playerId = (int)player.Device.Player.Home.Id;
+-                        bool isAdmin = ClashRoyale.Extensions.Utils.AdminUtils.CheckIfAdmin(playerId);
+-                        Resources.Configuration.Maintenance = false;
+-                        Resources.Configuration.Save();
+-                        Resources.Configuration.Initialize();
+-                        if (!isAdmin)
+-                        {
+-                            await new LoginFailedMessage(player.Device)
+-                            {
+-                                Reason = "Maintenance is now over, please reconnect now."
+-                            }.SendAsync();
+-                        }
+-                        Resources.Players.Clear();
+-                        Logger.Log($"Maintenance has been disabled.", null);
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        Logger.Log(ex, null);
+-                    }
+-                }
+-            }
+-            else
+-            {
+-                foreach (var player in Resources.Players.Values)
+-                {
+-                    try
+-                    {
+-                        int playerId = (int)player.Device.Player.Home.Id;
+-                        bool isAdmin = ClashRoyale.Extensions.Utils.AdminUtils.CheckIfAdmin(playerId);
+-                        Resources.Configuration.Maintenance = true;
+-                        Resources.Configuration.Save();
+-                        Resources.Configuration.Initialize();
+-                        MaintenanceEndTime = DateTime.UtcNow.AddMinutes((int)ChatDaTime);
+-                        if (!isAdmin)
+-                        {
+-                            await new LoginFailedMessage(player.Device)
+-                            {
+-                                ErrorCode = 10,
+-                                SecondsUntilMaintenanceEnds = (int)(MaintenanceEndTime - DateTime.UtcNow).TotalSeconds
+-                            }.SendAsync();
+-                        }
+-                        Resources.Players.Clear();
+-                        Logger.Log($"Maintenance has been enabled.", null);
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        Logger.Log(ex, null);
+-                    }
+-                }
+-            }
+-        }
++        public static Task HandleMaintenanceThroughChat(int chatDaTime) => Task.CompletedTask;
+ 
+         public static async Task Shutdown()
+         {
+-            Console.WriteLine("Shutting down...");
+-
+-            await Resources.Netty.Shutdown();
+-
+             try
+             {
+-                Console.WriteLine("Saving players...");
+-                lock (Resources.Players.SyncObject)
++                if (Resources.Netty != null)
+                 {
+-                    foreach (var player in Resources.Players.Values)
+-                        player.Save();
++                    await Resources.Netty.Shutdown();
++                    await Resources.Netty.ShutdownWorkers();
+                 }
+-
+-                Console.WriteLine("All players saved.");
+-                Exit();
+-            }
+-            catch (Exception)
+-            {
+-                Console.WriteLine("Couldn't save all players.");
+-                Exit();
+             }
+-
+-            await Resources.Netty.ShutdownWorkers();
++            catch { }
+         }
+ 
+         public static void Exit()
+         {
+-            API.Stop();
+-            ContentServer.Stop();
+-            _isRunning = false;
+             Environment.Exit(0);
+         }
+     }
+diff --git a/ClashRoyale/Protocol/Commands/Client/StartMatchmakeCommand.cs b/ClashRoyale/Protocol/Commands/Client/StartMatchmakeCommand.cs
+index be58891..fd791bf 100644
+--- a/ClashRoyale/Protocol/Commands/Client/StartMatchmakeCommand.cs
++++ b/ClashRoyale/Protocol/Commands/Client/StartMatchmakeCommand.cs
+@@ -28,6 +28,12 @@ namespace ClashRoyale.Protocol.Commands.Client
+ 
+         public override void Process()
+         {
++            if (AcousticBridge.Enabled)
++            {
++                AcousticBridge.OnLocalMatchmakeStart(Device.Player);
++                return;
++            }
++
+             if (Is2V2)
+             {
+                 //await new MatchmakeFailedMessage(Device).SendAsync();
+diff --git a/ClashRoyale/Protocol/Commands/Server/DoSpellCommand.cs b/ClashRoyale/Protocol/Commands/Server/DoSpellCommand.cs
+index 8216a6b..5cfebf6 100644
+--- a/ClashRoyale/Protocol/Commands/Server/DoSpellCommand.cs
++++ b/ClashRoyale/Protocol/Commands/Server/DoSpellCommand.cs
+@@ -24,6 +24,8 @@ namespace ClashRoyale.Protocol.Commands.Server
+         public int X { get; set; }
+         public int Y { get; set; }
+ 
++        private int _stampedTick; // what the client wrote, before any added delay
++
+         public override void Decode()
+         {
+             // Header
+@@ -46,6 +48,17 @@ namespace ClashRoyale.Protocol.Commands.Server
+ 
+             X = Reader.ReadVInt();
+             Y = Reader.ReadVInt();
++
++            if (ClashRoyale.Core.AcousticBridge.Trace)
++                System.Console.WriteLine($"[TICK] DO_SPELL clientTick={ClientTick} x={X} y={Y} elapsedMs={Device.Player?.Battle?.ElapsedMs}");
++
++            if (ClashRoyale.Core.AcousticBridge.Enabled)
++            {
++                _stampedTick = ClientTick;
++                ClientTick = ClashRoyale.Core.AcousticBridge.ChooseExecTick(ClientTick);
++                X = ClashRoyale.Core.AcousticBridge.QuantizeX(X);
++                Y = ClashRoyale.Core.AcousticBridge.QuantizeY(Y);
++            }
+         }
+ 
+         public override void Encode()
+@@ -74,9 +87,10 @@ namespace ClashRoyale.Protocol.Commands.Server
+             var battle = Device.Player.Battle;
+             if (battle == null) return;
+ 
+-            var data = Data.ReadBytes(Data.ReadableBytes).Array;
++            var data = new byte[Data.ReadableBytes];
++            Data.ReadBytes(data);
+ 
+-            var buffer = Unpooled.Buffer(9);
++            var buffer = Unpooled.Buffer(32);
+             {
+                 buffer.WriteBytes(data);
+ 
+@@ -85,10 +99,29 @@ namespace ClashRoyale.Protocol.Commands.Server
+                 buffer.WriteVInt(X);
+                 buffer.WriteVInt(Y);
+ 
+-                battle.GetOwnQueue(Device.Player.Home.Id).Enqueue(buffer.Array);
++                var ownBytes = new byte[buffer.ReadableBytes];
++                buffer.ReadBytes(ownBytes);
++                buffer.Release();
++
++                if (ClashRoyale.Core.AcousticBridge.Enabled)
++                {
++                    battle.QueueCommand(Device.Player.Home.Id, ownBytes);
++                }
++                else
++                {
++                    var ownQ = battle.GetOwnQueue(Device.Player.Home.Id);
++                    if (ownQ != null) lock (ownQ) { ownQ.Enqueue(ownBytes); }
++                }
++            }
++
++            if (ClashRoyale.Core.AcousticBridge.Enabled)
++            {
++                ClashRoyale.Core.AcousticBridge.OnLocalDoSpell(
++                    Device.Player, ClientTick, _stampedTick, SpellDeckIndex, X, Y);
++                return;
+             }
+ 
+-            var enemyBuffer = Unpooled.Buffer(9);
++            var enemyBuffer = Unpooled.Buffer(32);
+             {
+                 enemyBuffer.WriteBytes(data);
+ 
+@@ -102,20 +135,25 @@ namespace ClashRoyale.Protocol.Commands.Server
+                 enemyBuffer.WriteVInt(X);
+                 enemyBuffer.WriteVInt(Y);
+ 
++                var enemyBytes = new byte[enemyBuffer.ReadableBytes];
++                enemyBuffer.ReadBytes(enemyBytes);
++                enemyBuffer.Release();
++
+                 if (battle.Is2V2)
+                 {
+                     var others = battle.GetOtherQueues(Device.Player.Home.Id);
+ 
+                     foreach (var queue in others)
+                     {
+-                        queue.Enqueue(enemyBuffer.Array);
++                        lock (queue) { queue.Enqueue(enemyBytes); }
+                     }
+                 }
+-                else 
+-                    battle.GetEnemyQueue(Device.Player.Home.Id).Enqueue(enemyBuffer.Array);
++                else
++                {
++                    var eq = battle.GetEnemyQueue(Device.Player.Home.Id);
++                    if (eq != null) lock (eq) { eq.Enqueue(enemyBytes); }
++                }
+             }
+-
+-            //battle.Replay.AddCommand(Type, ClientTick - 20, ClientTick, SenderHighId, SenderLowId, ClassId * 1000000 + InstanceId, X, Y, SpellDeckIndex);
+         }
+     }
+ }
+\ No newline at end of file
+diff --git a/ClashRoyale/Protocol/Messages/Client/Login/LoginMessage.cs b/ClashRoyale/Protocol/Messages/Client/Login/LoginMessage.cs
+index 633402a..dc6ee79 100644
+--- a/ClashRoyale/Protocol/Messages/Client/Login/LoginMessage.cs
++++ b/ClashRoyale/Protocol/Messages/Client/Login/LoginMessage.cs
+@@ -210,7 +210,7 @@ namespace ClashRoyale.Protocol.Messages.Client.Login
+                 var session = Device.Session;
+                 session.Ip = ip;
+                 session.GameVersion = $"{ClientMajorVersion}.{ClientBuild}.{ClientMinorVersion}";
+-                session.Location = await Location.GetByIpAsync(ip);
++                session.Location = new Location { CountryCode = "TW" };
+                 session.DeviceCode = DeviceModel;
+                 session.SessionId = Guid.NewGuid().ToString();
+                 session.StartDate = session.SessionStart.ToString(CultureInfo.InvariantCulture);
+@@ -219,7 +219,8 @@ namespace ClashRoyale.Protocol.Messages.Client.Login
+ 
+                 Console.WriteLine($"[Client] {Device.Player.Home.Name} (ID: {Device.Player.Home.Id}, Trophies: {(long) Device.Player.Home.Arena.Trophies}, Arena: {Device.Player.Home.Arena.CurrentArena}) has joined the server! (Client: {session.GameVersion}, IP: {session.Ip})");
+ 
+-                if (Device.Session.GameVersion != SERVER_VERSION_NUMBER)
++                // Version check disabled for local demo compatibility
++                if (false && Device.Session.GameVersion != SERVER_VERSION_NUMBER)
+                 {
+                     await new LoginFailedMessage(Device)
+                     {
+diff --git a/ClashRoyale/Protocol/Messages/Client/Sector/CancelMatchmakeMessage.cs b/ClashRoyale/Protocol/Messages/Client/Sector/CancelMatchmakeMessage.cs
+index 06e1d8a..d7d1dc0 100644
+--- a/ClashRoyale/Protocol/Messages/Client/Sector/CancelMatchmakeMessage.cs
++++ b/ClashRoyale/Protocol/Messages/Client/Sector/CancelMatchmakeMessage.cs
+@@ -15,6 +15,13 @@ namespace ClashRoyale.Protocol.Messages.Client.Sector
+ 
+         public override async void Process()
+         {
++            if (ClashRoyale.Core.AcousticBridge.Enabled)
++            {
++                ClashRoyale.Core.AcousticBridge.OnLocalMatchmakeCancel(Device.Player);
++                await new CancelMatchmakeDoneMessage(Device).SendAsync();
++                return;
++            }
++
+             if (Resources.Battles.Cancel(Device.Player))
+                 await Task.Delay(700);
+                 await new CancelMatchmakeDoneMessage(Device).SendAsync();
+diff --git a/ClashRoyale/Protocol/Messages/Client/Sector/SectorCommandMessage.cs b/ClashRoyale/Protocol/Messages/Client/Sector/SectorCommandMessage.cs
+index fb90254..eb4a026 100644
+--- a/ClashRoyale/Protocol/Messages/Client/Sector/SectorCommandMessage.cs
++++ b/ClashRoyale/Protocol/Messages/Client/Sector/SectorCommandMessage.cs
+@@ -19,14 +19,18 @@ namespace ClashRoyale.Protocol.Messages.Client.Sector
+ 
+         public override void Decode()
+         {
+-            Reader.ReadVInt();
++            var first = Reader.ReadVInt();
+             Tick = Reader.ReadVInt();
+             Count = Reader.ReadVInt();
++            if (ClashRoyale.Core.AcousticBridge.Trace)
++                Console.WriteLine($"[TICK] first={first} tick={Tick} count={Count} elapsedMs={Device.Player?.Battle?.ElapsedMs}");
+         }
+ 
+         public override void Process()
+         {
+             Device.LastSectorCommand = DateTime.UtcNow;
++            if (ClashRoyale.Core.AcousticBridge.Enabled)
++                ClashRoyale.Core.AcousticBridge.OnClientTick(Device.Player.Battle, Tick);
+ 
+             if (Count < 0 || Count > 128) return;
+ 
+diff --git a/ClashRoyale/Protocol/Messages/Client/Sector/SendBattleEventMessage.cs b/ClashRoyale/Protocol/Messages/Client/Sector/SendBattleEventMessage.cs
+index e31db4b..388cd53 100644
+--- a/ClashRoyale/Protocol/Messages/Client/Sector/SendBattleEventMessage.cs
++++ b/ClashRoyale/Protocol/Messages/Client/Sector/SendBattleEventMessage.cs
+@@ -124,6 +124,12 @@ namespace ClashRoyale.Protocol.Messages.Client.Sector
+                     {
+                         case 3:
+                         {
++                            if (ClashRoyale.Core.AcousticBridge.Enabled)
++                            {
++                                ClashRoyale.Core.AcousticBridge.OnLocalEmote(Device.Player, Tick, Value1, Value2);
++                                break;
++                            }
++
+                             var enemy = battle.GetEnemy(home.Id);
+ 
+                             if (enemy != null)
+diff --git a/ClashRoyale/Protocol/Messages/Server/Sector/SectorHearbeatMessage.cs b/ClashRoyale/Protocol/Messages/Server/Sector/SectorHearbeatMessage.cs
+index 81e33e2..1f99324 100644
+--- a/ClashRoyale/Protocol/Messages/Server/Sector/SectorHearbeatMessage.cs
++++ b/ClashRoyale/Protocol/Messages/Server/Sector/SectorHearbeatMessage.cs
+@@ -19,9 +19,12 @@ namespace ClashRoyale.Protocol.Messages.Server
+             Writer.WriteVInt(Turn);
+             Writer.WriteVInt(0);
+ 
+-            Writer.WriteVInt(Commands.Count);
+-
+-            for (var i = 0; i < Commands.Count; i++) Writer.WriteBytes(Commands.Dequeue());
++            lock (Commands)
++            {
++                var count = Commands.Count;
++                Writer.WriteVInt(count);
++                for (var i = 0; i < count; i++) Writer.WriteBytes(Commands.Dequeue());
++            }
+         }
+     }
+ }
+\ No newline at end of file
+diff --git a/ClashRoyale/Protocol/Messages/Server/Sector/SectorStateMessage.cs b/ClashRoyale/Protocol/Messages/Server/Sector/SectorStateMessage.cs
+index 227b252..8799eab 100644
+--- a/ClashRoyale/Protocol/Messages/Server/Sector/SectorStateMessage.cs
++++ b/ClashRoyale/Protocol/Messages/Server/Sector/SectorStateMessage.cs
+@@ -22,7 +22,7 @@ namespace ClashRoyale.Protocol.Messages.Server
+             Writer.WriteBoolean(false); // IsCompressed
+             Writer.WriteVInt(Battle.BattleTime); // Time
+             Writer.WriteVInt(0); // Checksum
+-            Writer.WriteVInt(TimeUtils.CurrentUnixTimestamp); // Timestamp
++            Writer.WriteVInt(Battle.StartTimestamp > 0 ? Battle.StartTimestamp : TimeUtils.CurrentUnixTimestamp); // Timestamp
+ 
+             Writer.WriteVInt(11);
+             Writer.WriteVInt(0); // Time
+diff --git a/ClashRoyale/Resources.cs b/ClashRoyale/Resources.cs
+index d929885..c7f2d08 100644
+--- a/ClashRoyale/Resources.cs
++++ b/ClashRoyale/Resources.cs
+@@ -1,9 +1,5 @@
+ ﻿using System;
+-using System.Net;
+-using System.Text;
+ using System.Threading.Tasks;
+-using System.IO;
+-using ClashRoyale;
+ using ClashRoyale.Core;
+ using ClashRoyale.Core.Cluster;
+ using ClashRoyale.Core.Leaderboards;
+@@ -11,9 +7,8 @@ using ClashRoyale.Core.Network;
+ using ClashRoyale.Database;
+ using ClashRoyale.Database.Cache;
+ using ClashRoyale.Files;
++using ClashRoyale.Logic.Home;
+ using ClashRoyale.Logic.Home.Decks;
+-using ClashRoyale.Utilities.Utils;
+-using ClashRoyale.WebAPI;
+ 
+ namespace ClashRoyale
+ {
+@@ -42,30 +37,23 @@ namespace ClashRoyale
+ 
+         public static DateTime StartTime { get; set; }
+ 
+-        public static async void Initialize()
++        public static async Task InitializeAsync(int port)
+         {
+             Logger = new Logger();
+-            Logger.Log(
+-                $"Starting [{DateTime.Now.ToLongTimeString()} - {ServerUtils.GetOsName()}]...",
+-                null);
+-
+             Configuration = new Configuration();
+-            Configuration.Initialize();
++            Configuration.ServerPort = port;
++            Configuration.UseUdp = false;
++            Configuration.UseContentPatch = false;
++            Configuration.Maintenance = false;
++            Home.DefaultLevel = 9;
++            Home.DefaultGold = 500000;
++            Home.DefaultGems = 10000;
+ 
+             NodeManager = new NodeManager();
+-
+             Fingerprint = new Fingerprint();
+-
+             Sentry = new SentryReport();
+             Csv = new Csv();
+-
+             UpdateManager = new UpdateManager();
+-            await UpdateManager.Initialize();
+-
+-            if (Configuration.UseContentPatch)
+-            {
+-                _ = Task.Run(() => ContentServer.StartAsync());
+-            }
+ 
+             Cards.Initialize();
+ 
+@@ -73,34 +61,18 @@ namespace ClashRoyale
+             AllianceDb = new AllianceDb();
+             ReplayDb = new ReplayDb();
+ 
+-            Logger.Log(
+-                $"Successfully loaded MySql with {await PlayerDb.CountAsync()} player(s), {await AllianceDb.CountAsync()} clan(s) & {await ReplayDb.CountAsync()} replay(s).",
+-                null);
+-            API_Stats.PlayerStat = await PlayerDb.CountAsync();
+-            API_Stats.AllianceStat = await AllianceDb.CountAsync();
+-            API_Stats.ReplayStat = await ReplayDb.CountAsync();
+-
+-            Logger.Log($"Admins: {Configuration.Admins.Count}", null);
+-            Logger.Log($"Banned users: {Configuration.BannedIds.Count}", null);
+-            Logger.Log($"Maintenance: {Configuration.Maintenance}", null);
+-
+             ObjectCache = new ObjectCache();
+-
+             Battles = new Battles();
+             DuoBattles = new DuoBattles();
+             TournamentBattles = new TournamentBattles();
+             Players = new Players();
+             Alliances = new Alliances();
+-
+             Leaderboard = new Leaderboard();
+ 
+             StartTime = DateTime.UtcNow;
+ 
+             Netty = new NettyService();
+-            
+-            API.Start();
+-
+-            await Task.Run(Netty.RunServerAsync);
++            await Netty.RunServerAsync();
+         }
+     }
+-}
+\ No newline at end of file
++}
